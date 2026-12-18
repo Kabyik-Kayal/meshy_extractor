@@ -85,7 +85,11 @@ document.addEventListener('DOMContentLoaded', () => {
   if (sampleBtn) {
     sampleBtn.addEventListener('click', () => {
       urlInput.value = CANONICAL_SAMPLE_URL;
-      extractForm.dispatchEvent(new Event('submit'));
+      if (typeof extractForm.requestSubmit === 'function') {
+        extractForm.requestSubmit();
+      } else {
+        extractForm.dispatchEvent(new Event('submit', { cancelable: true }));
+      }
     });
   }
 
@@ -291,28 +295,30 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // --- 3D Viewport Loader & Controls ---
   function showViewportLoader(message) {
-    viewportLoaderText.textContent = message || 'Rendering 3D model...';
-    viewportProgressFill.style.width = '0%';
-    viewportProgressPct.textContent = '0%';
+    if (!viewportLoader) return;
+    if (viewportLoaderText) viewportLoaderText.textContent = message || 'Rendering 3D model...';
+    if (viewportProgressFill) viewportProgressFill.style.width = '0%';
+    if (viewportProgressPct) viewportProgressPct.textContent = '0%';
     viewportLoader.classList.remove('hidden');
   }
 
   function hideViewportLoader() {
+    if (!viewportLoader) return;
     viewportLoader.classList.add('hidden');
   }
 
   modelViewer.addEventListener('progress', (e) => {
     const pct = Math.min(100, Math.round((e.detail?.totalProgress || 0) * 100));
-    viewportProgressFill.style.width = `${pct}%`;
-    viewportProgressPct.textContent = `${pct}%`;
-    if (pct >= 100) {
+    if (viewportProgressFill) viewportProgressFill.style.width = `${pct}%`;
+    if (viewportProgressPct) viewportProgressPct.textContent = `${pct}%`;
+    if (pct >= 100 && viewportLoaderText) {
       viewportLoaderText.textContent = 'Building WebGL scene...';
     }
   });
 
   modelViewer.addEventListener('load', () => {
-    viewportProgressFill.style.width = '100%';
-    viewportProgressPct.textContent = '100%';
+    if (viewportProgressFill) viewportProgressFill.style.width = '100%';
+    if (viewportProgressPct) viewportProgressPct.textContent = '100%';
     hideViewportLoader();
   });
 
@@ -323,7 +329,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   modelViewer.addEventListener('error', () => {
-    if (modelViewer.getAttribute('src')) {
+    if (modelViewer.getAttribute('src') && viewportLoaderText) {
       viewportLoaderText.textContent = '3D preview unavailable — use Download .GLB below.';
     }
   });
@@ -404,11 +410,21 @@ document.addEventListener('DOMContentLoaded', () => {
   async function postJsonWithRetry(endpoint, payload, fallbackError) {
     let lastError;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
+      let resp;
+      try {
+        resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+      } catch (networkErr) {
+        lastError = new Error('Network error communicating with server. Please try again.');
+        if (attempt === 0) {
+          await delay(1500);
+          continue;
+        }
+        throw lastError;
+      }
 
       const parsed = await safeParseJson(resp);
       if (resp.ok && parsed && parsed.success) {
