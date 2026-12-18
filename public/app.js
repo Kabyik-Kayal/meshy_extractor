@@ -99,16 +99,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       // Step 1: Resolve metadata
       setStepActive(step1, 'Resolving link & metadata...');
-      const extractResp = await fetch('/api/extract', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: rawUrl })
-      });
-
-      const extractResult = await extractResp.json();
-      if (!extractResp.ok || !extractResult.success) {
-        throw new Error(extractResult.error || 'Failed to resolve share link.');
-      }
+      const extractResult = await postJsonWithRetry('/api/extract', { url: rawUrl }, 'Failed to resolve share link.');
 
       setStepDone(step1);
       const metadata = extractResult.data;
@@ -119,20 +110,11 @@ document.addEventListener('DOMContentLoaded', () => {
       setStepDone(step2);
 
       setStepActive(step3, 'Decrypting with WebAssembly...');
-      const processResp = await fetch('/api/process', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          modelUrl: metadata.modelUrl,
-          title: metadata.title,
-          url: rawUrl
-        })
-      });
-
-      const processResult = await processResp.json();
-      if (!processResp.ok || !processResult.success) {
-        throw new Error(processResult.error || 'Failed to decrypt 3D model.');
-      }
+      const processResult = await postJsonWithRetry('/api/process', {
+        modelUrl: metadata.modelUrl,
+        title: metadata.title,
+        url: rawUrl
+      }, 'Failed to decrypt 3D model.');
 
       setStepDone(step3);
 
@@ -214,8 +196,8 @@ document.addEventListener('DOMContentLoaded', () => {
       });
 
       if (!resp.ok) {
-        const errJson = await resp.json().catch(() => ({}));
-        throw new Error(errJson.error || 'Failed to decrypt uploaded file.');
+        const errData = await safeParseJson(resp);
+        throw new Error(errData?.error || `Failed to decrypt uploaded file (HTTP ${resp.status}).`);
       }
 
       setStepDone(step3);
@@ -359,6 +341,52 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function hideError() {
     errorBanner.style.display = 'none';
+  }
+
+  async function safeParseJson(resp) {
+    const raw = await resp.text();
+    if (!raw || !raw.trim()) {
+      return null;
+    }
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+
+  async function postJsonWithRetry(endpoint, payload, fallbackError) {
+    let lastError;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      const parsed = await safeParseJson(resp);
+      if (resp.ok && parsed && parsed.success) {
+        return parsed;
+      }
+
+      if (parsed && parsed.error) {
+        throw new Error(parsed.error);
+      }
+
+      const isTransient = !parsed && (resp.status >= 502 && resp.status <= 504 || resp.status === 200);
+      lastError = new Error(
+        !parsed
+          ? `Server returned an empty or invalid response (HTTP ${resp.status}). The model may be too large or the server restarted.`
+          : fallbackError
+      );
+
+      if (attempt === 0 && isTransient) {
+        await delay(1500);
+        continue;
+      }
+      throw lastError;
+    }
+    throw lastError;
   }
 
   function delay(ms) {
