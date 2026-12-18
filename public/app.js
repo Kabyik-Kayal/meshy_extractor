@@ -409,7 +409,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function postJsonWithRetry(endpoint, payload, fallbackError) {
     let lastError;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    const maxAttempts = 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       let resp;
       try {
         resp = await fetch(endpoint, {
@@ -418,9 +419,10 @@ document.addEventListener('DOMContentLoaded', () => {
           body: JSON.stringify(payload)
         });
       } catch (networkErr) {
-        lastError = new Error('Network error communicating with server. Please try again.');
-        if (attempt === 0) {
-          await delay(1500);
+        lastError = new Error('Network error communicating with server. Please refresh and try again.');
+        if (attempt < maxAttempts - 1) {
+          if (pipelinePhase) pipelinePhase.textContent = 'Reconnecting to server...';
+          await delay(1500 * (attempt + 1));
           continue;
         }
         throw lastError;
@@ -442,8 +444,9 @@ document.addEventListener('DOMContentLoaded', () => {
           : fallbackError
       );
 
-      if (attempt === 0 && isTransient) {
-        await delay(1500);
+      if (attempt < maxAttempts - 1 && isTransient) {
+        if (pipelinePhase) pipelinePhase.textContent = 'Server waking up, retrying...';
+        await delay(1500 * (attempt + 1));
         continue;
       }
       throw lastError;
