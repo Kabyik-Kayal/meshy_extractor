@@ -185,7 +185,23 @@
           exposure="1.0"
           interaction-prompt="none"
           ar
-        ></model-viewer>
+        >
+          <div slot="progress-bar"></div>
+        </model-viewer>
+
+        <div class="viewport-loader" id="viewportLoader">
+          <div class="viewport-spinner">
+            <div class="spinner-ring"></div>
+            <div class="spinner-core"></div>
+          </div>
+          <div class="viewport-loader-text" id="viewportLoaderText">Rendering 3D model...</div>
+          <div class="viewport-loader-progress">
+            <div class="viewport-progress-track">
+              <div class="viewport-progress-fill" id="viewportProgressFill"></div>
+            </div>
+            <span class="viewport-progress-pct" id="viewportProgressPct">0%</span>
+          </div>
+        </div>
 
         <div class="viewport-toolbar">
           <button type="button" id="toggleRotateBtn" class="viewport-btn">

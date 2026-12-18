@@ -34,6 +34,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const resetBtn = document.getElementById('resetBtn');
 
   const modelViewer = document.getElementById('modelViewer');
+  const viewportLoader = document.getElementById('viewportLoader');
+  const viewportLoaderText = document.getElementById('viewportLoaderText');
+  const viewportProgressFill = document.getElementById('viewportProgressFill');
+  const viewportProgressPct = document.getElementById('viewportProgressPct');
   const toggleRotateBtn = document.getElementById('toggleRotateBtn');
   const rotateBtnLabel = document.getElementById('rotateBtnLabel');
   const fullscreenBtn = document.getElementById('fullscreenBtn');
@@ -257,8 +261,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Load 3D Viewport
     if (data.streamUrl) {
+      showViewportLoader('Rendering 3D model...');
       modelViewer.src = data.streamUrl;
       modelViewer.setAttribute('alt', data.title || 'Decrypted 3D Asset');
+    } else {
+      hideViewportLoader();
     }
 
     pipelineCard.style.display = 'none';
@@ -274,14 +281,53 @@ document.addEventListener('DOMContentLoaded', () => {
     pipelineCard.style.display = 'none';
     urlInput.value = '';
     urlInput.focus();
-    modelViewer.src = '';
+    modelViewer.removeAttribute('src');
+    hideViewportLoader();
     if (currentBlobUrl) {
       URL.revokeObjectURL(currentBlobUrl);
       currentBlobUrl = null;
     }
   });
 
-  // --- 3D Viewport Controls ---
+  // --- 3D Viewport Loader & Controls ---
+  function showViewportLoader(message) {
+    viewportLoaderText.textContent = message || 'Rendering 3D model...';
+    viewportProgressFill.style.width = '0%';
+    viewportProgressPct.textContent = '0%';
+    viewportLoader.classList.remove('hidden');
+  }
+
+  function hideViewportLoader() {
+    viewportLoader.classList.add('hidden');
+  }
+
+  modelViewer.addEventListener('progress', (e) => {
+    const pct = Math.min(100, Math.round((e.detail?.totalProgress || 0) * 100));
+    viewportProgressFill.style.width = `${pct}%`;
+    viewportProgressPct.textContent = `${pct}%`;
+    if (pct >= 100) {
+      viewportLoaderText.textContent = 'Building WebGL scene...';
+    }
+  });
+
+  modelViewer.addEventListener('load', () => {
+    viewportProgressFill.style.width = '100%';
+    viewportProgressPct.textContent = '100%';
+    hideViewportLoader();
+  });
+
+  modelViewer.addEventListener('model-visibility', (e) => {
+    if (e.detail?.visible) {
+      hideViewportLoader();
+    }
+  });
+
+  modelViewer.addEventListener('error', () => {
+    if (modelViewer.getAttribute('src')) {
+      viewportLoaderText.textContent = '3D preview unavailable — use Download .GLB below.';
+    }
+  });
+
   toggleRotateBtn.addEventListener('click', () => {
     if (modelViewer.autoRotate) {
       modelViewer.autoRotate = false;
