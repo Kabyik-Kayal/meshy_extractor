@@ -24,3 +24,6 @@ Thumbs.db
 
 # Vercel local project link metadata
 .vercel/
+
+.vercel
+.env*
