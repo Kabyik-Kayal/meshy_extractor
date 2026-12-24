@@ -10,6 +10,7 @@ import { fileURLToPath } from 'url';
 import { decryptInWorker } from './lib/decrypter.mjs';
 import { extractMeshyMetadata } from './lib/extractor.mjs';
 import { fetchMeshyCdnResponse } from './lib/meshy-proxy.mjs';
+import { assertSameOriginRequest, attachProxyAuthMetadata } from './lib/proxy-token.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -157,6 +158,7 @@ app.get('/api/health', (req, res) => {
  */
 app.post('/api/extract', async (req, res) => {
     try {
+        assertSameOriginRequest(req.headers, req.headers.host);
         const { url } = req.body;
         if (!url || typeof url !== 'string') {
             return res.status(400).json({ error: 'Please provide a valid Meshy shareable link or code.' });
@@ -165,11 +167,12 @@ app.post('/api/extract', async (req, res) => {
         const metadata = await extractMeshyMetadata(url);
         res.json({
             success: true,
-            data: metadata
+            data: attachProxyAuthMetadata(metadata)
         });
     } catch (err) {
+        const status = err.statusCode || 500;
         console.error('Error in /api/extract:', err.message);
-        res.status(500).json({
+        res.status(status).json({
             error: err.message || 'Failed to extract model details from the provided link.'
         });
     }
@@ -211,11 +214,15 @@ app.post('/api/process', async (req, res) => {
  */
 app.get('/api/proxy-meshy', async (req, res) => {
     try {
-        const { modelUrl } = req.query;
-        const { upstream, contentLength } = await fetchMeshyCdnResponse(modelUrl);
+        const { modelUrl, token } = req.query;
+        const { upstream, contentLength } = await fetchMeshyCdnResponse(modelUrl, {
+            token,
+            headers: req.headers,
+            host: req.headers.host
+        });
 
         res.setHeader('Content-Type', 'application/octet-stream');
-        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.setHeader('Cache-Control', 'private, no-store');
         if (contentLength) {
             res.setHeader('Content-Length', contentLength);
         }

@@ -110,12 +110,15 @@ document.addEventListener('DOMContentLoaded', () => {
     return currentBlobUrl;
   }
 
-  async function fetchEncryptedMeshyBytes(modelUrl, onProgress) {
-    const proxyUrl = `/api/proxy-meshy?modelUrl=${encodeURIComponent(modelUrl)}`;
+  async function fetchEncryptedMeshyBytes(metadata, onProgress) {
+    const proxyUrl = metadata.proxyUrl || `/api/proxy-meshy?modelUrl=${encodeURIComponent(metadata.modelUrl)}&token=${encodeURIComponent(metadata.proxyToken || '')}`;
     const resp = await fetch(proxyUrl);
 
     if (!resp.ok) {
       const errData = await safeParseJson(resp);
+      if (resp.status === 429) {
+        throw new Error('Too many model downloads from this IP. Please wait a minute and try again.');
+      }
       throw new Error(errData?.error || `Failed to fetch model container (HTTP ${resp.status}).`);
     }
 
@@ -186,7 +189,7 @@ document.addEventListener('DOMContentLoaded', () => {
       // Step 2: Stream compressed .meshy container through proxy
       setStepActive(step2, 'Downloading model container...');
       const step2Desc = step2.querySelector('.log-desc');
-      const encryptedBytes = await fetchEncryptedMeshyBytes(metadata.modelUrl, (received, total) => {
+      const encryptedBytes = await fetchEncryptedMeshyBytes(metadata, (received, total) => {
         if (!step2Desc) return;
         const mbReceived = (received / (1024 * 1024)).toFixed(1);
         if (total > 0) {
@@ -471,6 +474,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (parsed && parsed.error) {
         throw new Error(parsed.error);
+      }
+
+      if (resp.status === 429) {
+        throw new Error('Too many extraction requests from this IP. Please wait a minute and try again.');
+      }
+
+      if (resp.status === 403) {
+        throw new Error('Request blocked by security verification. Please refresh the page and try again.');
       }
 
       const isTransient = !parsed && (resp.status >= 502 && resp.status <= 504 || resp.status === 200);
