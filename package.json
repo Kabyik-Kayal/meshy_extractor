@@ -3,13 +3,13 @@
   "version": "1.0.0",
   "description": "Web application and CLI to extract and decrypt raw 3D models (.glb) from Meshy AI shareable links",
   "type": "module",
-  "main": "server.mjs",
+  "main": "local-server.mjs",
   "bin": {
     "meshy-extractor": "./extract_meshy.mjs"
   },
   "scripts": {
-    "start": "node server.mjs",
-    "dev": "node --watch server.mjs",
+    "start": "node local-server.mjs",
+    "dev": "node --watch local-server.mjs",
     "cli": "node extract_meshy.mjs"
   },
   "engines": {

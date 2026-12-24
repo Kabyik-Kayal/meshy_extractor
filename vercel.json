@@ -1,9 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
   "functions": {
     "api/*.js": {
       "maxDuration": 60,
-      "excludeFiles": "{public/**,videos/**,promo-video/**,mesh_loader.wasm,mesh_loader.js}"
+      "excludeFiles": "{public/**,videos/**,promo-video/**,mesh_loader.wasm,mesh_loader.js,local-server.mjs}"
     }
   }
 }
