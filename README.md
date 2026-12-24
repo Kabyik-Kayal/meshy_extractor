@@ -1,21 +1,18 @@
 # Meshy 3D Model Extractor
 
-[![Live Demo](https://img.shields.io/badge/Demo-meshy--model.onrender.com-blue?style=flat)](https://meshy-model.onrender.com/)
-[![Node.js](https://img.shields.io/badge/Node.js-20%2B-green.svg?style=flat)](https://nodejs.org)
+[![Node.js](https://img.shields.io/badge/Node.js-22.x-green.svg?style=flat)](https://nodejs.org)
 [![glTF 2.0](https://img.shields.io/badge/Output-glTF_2.0_.glb-blue.svg?style=flat)](https://www.khronos.org/gltf/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat)](https://opensource.org/licenses/MIT)
 [![Sponsor](https://img.shields.io/badge/Sponsor-GitHub_Sponsors-ea4aaa.svg?style=flat)](https://github.com/sponsors/Kabyik-Kayal)
 
 A utility and web application to extract and decrypt glTF 2.0 (`.glb`) 3D assets from Meshy shareable links and local `.meshy` encrypted archives.
 
-Live deployment: [https://meshy-model.onrender.com](https://meshy-model.onrender.com)
-
 ---
 
 ## Features
 
 - **Link Resolution**: Resolves both canonical URLs (`https://www.meshy.ai/3d-models/...`) and shortened links (`https://www.meshy.ai/s/...`).
-- **In-Memory Decryption**: Decrypts `.meshy` binary containers into glTF 2.0 models using an Emscripten-compiled WebAssembly runtime.
+- **In-Browser WebAssembly Decryption**: Decrypts `.meshy` binary containers directly in the user's browser using the Emscripten WebAssembly runtime (`public/vendor/mesh_loader.wasm`), cutting server bandwidth and allowing local `.meshy` uploads with zero network traffic.
 - **Web Interface**: Browser-based UI with interactive 3D model inspection (via `<model-viewer>`) and local file upload support.
 - **CLI Utility**: Command-line tool for headless model extraction and batch scripting.
 - **REST API**: HTTP endpoints for metadata extraction, decryption, caching, and asset streaming.
@@ -76,16 +73,15 @@ node extract_meshy.mjs path/to/model.meshy -o decrypted.glb
 
 ## API Reference
 
-The Express server exposes the following HTTP endpoints:
+The Vercel serverless functions (`api/`) and local Express server (`server.mjs`) expose the following endpoints:
 
 | Endpoint | Method | Parameters | Description |
 |---|---|---|---|
-| `/api/extract` | `POST` | `{ "url": string }` | Resolves a share link and returns title, task ID, thumbnail, and signed model URL. |
-| `/api/process` | `POST` | `{ "url": string }` or `{ "modelUrl": string }` | Downloads the encrypted archive, decrypts it to GLB in memory, and caches the result. |
-| `/api/download` | `GET` | `?modelUrl=...&name=...` | Returns the decrypted `.glb` file as an attachment (`Content-Disposition`). |
-| `/api/model-stream` | `GET` | `?modelUrl=...` | Streams the decrypted `.glb` binary (used by 3D viewports). |
-| `/api/upload-decrypt` | `POST` | `multipart/form-data` (`file`) | Decrypts an uploaded `.meshy` file and returns the binary `.glb`. |
-| `/api/health` | `GET` | None | Returns service status and uptime timestamp. |
+| `/api/extract` | `POST` | `{ "url": string }` | Resolves a share link and returns title, task ID, thumbnail, and signed `.meshy` CDN URL. |
+| `/api/proxy-meshy` | `GET` | `?modelUrl=...` | Streams the compressed `.meshy` payload from `api.meshy.ai` to the browser for client-side WASM decryption. |
+| `/api/health` | `GET` | None | Returns service status and timestamp. |
+
+When running the local Express server (`npm start`), the legacy server-side decryption routes (`/api/process`, `/api/download`, `/api/model-stream`, `/api/upload-decrypt`) also remain available.
 
 ---
 
@@ -136,14 +132,22 @@ When viewing a model on Meshy, 3D assets are delivered inside an encrypted archi
 
 ## Deployment
 
-The project includes configuration for deployment on [Render](https://render.com).
+### Vercel (Recommended)
 
-1. Connect your repository to Render as a **Web Service**.
-2. Configure settings:
-   - **Environment**: `Node`
-   - **Build Command**: `npm install`
-   - **Start Command**: `npm start`
-3. Alternatively, deploy using the included [`render.yaml`](render.yaml) blueprint.
+The project is structured for zero-config deployment on Vercel using serverless streaming functions (`api/`) paired with browser-side WebAssembly decryption (`public/browser-decrypter.js`):
+
+1. Import this GitHub repository in the [Vercel Dashboard](https://vercel.com/new).
+2. Keep the default **Framework Preset** (`Other`), empty **Build Command**, and default root/public settings (configured automatically via [`vercel.json`](vercel.json)).
+3. Click **Deploy**.
+
+This architecture streams only the smaller `.meshy` payload through `/api/proxy-meshy` and runs `.meshy` to `.glb` conversion inside the user's browser, avoiding serverless payload limits and minimizing origin bandwidth.
+
+### Self-Hosted / Render
+
+For persistent Node.js hosting:
+
+1. Connect your repository as a Node web service (`render.yaml` is included).
+2. Set **Build Command** to `npm install` and **Start Command** to `npm start`.
 
 ---
 
@@ -151,21 +155,31 @@ The project includes configuration for deployment on [Render](https://render.com
 
 ```
 meshy_extractor/
+├── api/
+│   ├── extract.js             # Vercel serverless metadata extraction endpoint
+│   ├── health.js              # Vercel health check endpoint
+│   └── proxy-meshy.js         # Streaming proxy for compressed .meshy payloads
 ├── lib/
-│   ├── decrypter.mjs        # WebAssembly runtime glue and crypto authorization
-│   └── extractor.mjs        # URL resolver, metadata parser, and CDN fetcher
+│   ├── decrypter.mjs          # Node.js/CLI WASM runtime glue and crypto authorization
+│   ├── extractor.mjs          # URL resolver, metadata parser, and CDN fetcher
+│   └── meshy-proxy.mjs        # Shared CDN URL validator and upstream fetcher
 ├── public/
-│   ├── index.html           # Web application markup
-│   ├── style.css            # Stylesheet
-│   ├── app.js               # Client-side controller and 3D viewer binding
-│   └── favicon.svg          # Application icon
-├── extract_meshy.mjs        # Command-line interface
-├── mesh_loader.js           # Emscripten runtime module
-├── mesh_loader.wasm         # WebAssembly decryption binary
-├── server.mjs               # Express application and API routes
-├── package.json             # Package configuration and dependencies
-├── render.yaml              # Render deployment specification
-└── README.md                # Project documentation
+│   ├── vendor/
+│   │   ├── mesh_loader.js     # Emscripten runtime module for browser
+│   │   └── mesh_loader.wasm   # WebAssembly decryption binary
+│   ├── index.html             # Web application markup
+│   ├── style.css              # Stylesheet
+│   ├── app.js                 # Client-side controller and 3D viewer binding
+│   ├── browser-decrypter.js   # Browser WASM decryption wrapper
+│   └── favicon.svg            # Application icon
+├── extract_meshy.mjs          # Command-line interface
+├── mesh_loader.js             # Root Emscripten runtime module (Node CLI/server)
+├── mesh_loader.wasm           # Root WebAssembly binary (Node CLI/server)
+├── server.mjs                 # Local Express application and API routes
+├── package.json               # Package configuration and dependencies
+├── vercel.json                # Vercel serverless configuration
+├── render.yaml                # Render deployment specification
+└── README.md                  # Project documentation
 ```
 
 ---
