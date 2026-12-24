@@ -1,11 +1,14 @@
 # Meshy 3D Model Extractor
 
+[![Live Demo](https://img.shields.io/badge/Demo-meshy--extractor.vercel.app-blue?style=flat)](https://meshy-extractor.vercel.app/)
 [![Node.js](https://img.shields.io/badge/Node.js-22.x-green.svg?style=flat)](https://nodejs.org)
 [![glTF 2.0](https://img.shields.io/badge/Output-glTF_2.0_.glb-blue.svg?style=flat)](https://www.khronos.org/gltf/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat)](https://opensource.org/licenses/MIT)
 [![Sponsor](https://img.shields.io/badge/Sponsor-GitHub_Sponsors-ea4aaa.svg?style=flat)](https://github.com/sponsors/Kabyik-Kayal)
 
 A utility and web application to extract and decrypt glTF 2.0 (`.glb`) 3D assets from Meshy shareable links and local `.meshy` encrypted archives.
+
+Live deployment: [https://meshy-extractor.vercel.app](https://meshy-extractor.vercel.app)
 
 ---
 
@@ -73,7 +76,7 @@ node extract_meshy.mjs path/to/model.meshy -o decrypted.glb
 
 ## API Reference
 
-The Vercel serverless functions (`api/`) and local Express server (`server.mjs`) expose the following endpoints:
+The Vercel serverless functions (`api/`) and local Express server (`local-server.mjs`) expose the following endpoints:
 
 | Endpoint | Method | Parameters | Description |
 |---|---|---|---|
@@ -175,7 +178,7 @@ meshy_extractor/
 ├── extract_meshy.mjs          # Command-line interface
 ├── mesh_loader.js             # Root Emscripten runtime module (Node CLI/server)
 ├── mesh_loader.wasm           # Root WebAssembly binary (Node CLI/server)
-├── server.mjs                 # Local Express application and API routes
+├── local-server.mjs           # Local Express application and API routes
 ├── package.json               # Package configuration and dependencies
 ├── vercel.json                # Vercel serverless configuration
 ├── render.yaml                # Render deployment specification
