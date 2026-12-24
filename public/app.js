@@ -93,6 +93,78 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  function toSafeGlbFilename(rawTitle) {
+    const cleaned = (rawTitle || 'meshy-model')
+      .replace(/\.meshy$/i, '')
+      .replace(/\.glb$/i, '')
+      .replace(/[^a-zA-Z0-9_\-]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'meshy-model';
+    return `${cleaned}.glb`;
+  }
+
+  function setActiveBlobUrl(blob) {
+    if (currentBlobUrl) {
+      URL.revokeObjectURL(currentBlobUrl);
+    }
+    currentBlobUrl = URL.createObjectURL(blob);
+    return currentBlobUrl;
+  }
+
+  async function fetchEncryptedMeshyBytes(modelUrl, onProgress) {
+    const proxyUrl = `/api/proxy-meshy?modelUrl=${encodeURIComponent(modelUrl)}`;
+    const resp = await fetch(proxyUrl);
+
+    if (!resp.ok) {
+      const errData = await safeParseJson(resp);
+      throw new Error(errData?.error || `Failed to fetch model container (HTTP ${resp.status}).`);
+    }
+
+    const totalBytes = Number(resp.headers.get('Content-Length')) || 0;
+    if (!resp.body || typeof resp.body.getReader !== 'function') {
+      const buf = await resp.arrayBuffer();
+      return new Uint8Array(buf);
+    }
+
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let receivedBytes = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      receivedBytes += value.byteLength;
+      if (typeof onProgress === 'function') {
+        onProgress(receivedBytes, totalBytes);
+      }
+    }
+
+    const combined = new Uint8Array(receivedBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return combined;
+  }
+
+  function showDecryptedResult({ blob, byteLength, durationSec }, meta) {
+    const blobUrl = setActiveBlobUrl(blob);
+    setStepDone(step4);
+    pipelinePhase.textContent = 'Complete';
+
+    displayResult({
+      title: meta.title,
+      taskId: meta.taskId || null,
+      previewUrl: meta.previewUrl || null,
+      sizeFormatted: (byteLength / (1024 * 1024)).toFixed(2) + ' MB',
+      decryptionTimeSec: durationSec.toFixed(2),
+      downloadUrl: blobUrl,
+      downloadFilename: toSafeGlbFilename(meta.title),
+      streamUrl: blobUrl
+    });
+  }
+
   // --- Form Submit: Link Extraction ---
   extractForm.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -108,40 +180,34 @@ document.addEventListener('DOMContentLoaded', () => {
       // Step 1: Resolve metadata
       setStepActive(step1, 'Resolving link & metadata...');
       const extractResult = await postJsonWithRetry('/api/extract', { url: rawUrl }, 'Failed to resolve share link.');
-
       setStepDone(step1);
       const metadata = extractResult.data;
 
-      // Step 2 & 3: Fetching and decrypting
+      // Step 2: Stream compressed .meshy container through proxy
       setStepActive(step2, 'Downloading model container...');
-      await delay(200);
+      const step2Desc = step2.querySelector('.log-desc');
+      const encryptedBytes = await fetchEncryptedMeshyBytes(metadata.modelUrl, (received, total) => {
+        if (!step2Desc) return;
+        const mbReceived = (received / (1024 * 1024)).toFixed(1);
+        if (total > 0) {
+          const mbTotal = (total / (1024 * 1024)).toFixed(1);
+          const pct = Math.min(100, Math.round((received / total) * 100));
+          step2Desc.textContent = `Downloading compressed .meshy (${mbReceived} / ${mbTotal} MB, ${pct}%)...`;
+        } else {
+          step2Desc.textContent = `Downloading compressed .meshy (${mbReceived} MB)...`;
+        }
+      });
       setStepDone(step2);
 
-      setStepActive(step3, 'Decrypting with WebAssembly...');
-      const processResult = await postJsonWithRetry('/api/process', {
-        modelUrl: metadata.modelUrl,
-        title: metadata.title,
-        url: rawUrl
-      }, 'Failed to decrypt 3D model.');
-
+      // Step 3: Decrypt inside browser WebAssembly engine
+      setStepActive(step3, 'Decrypting with browser WASM...');
+      const { decryptMeshyInBrowser } = await import('/browser-decrypter.js');
+      const decrypted = await decryptMeshyInBrowser(encryptedBytes);
       setStepDone(step3);
 
-      // Step 4: Finalize GLB
+      // Step 4: Finalize local Blob URL for preview + download
       setStepActive(step4, 'Reconstructing 3D model...');
-      await delay(150);
-      setStepDone(step4);
-      pipelinePhase.textContent = 'Complete';
-
-      // Display Result
-      displayResult({
-        title: metadata.title,
-        taskId: metadata.taskId,
-        previewUrl: metadata.previewUrl,
-        sizeFormatted: processResult.sizeFormatted,
-        decryptionTimeSec: processResult.decryptionTimeSec,
-        downloadUrl: processResult.downloadUrl,
-        streamUrl: processResult.streamUrl
-      });
+      showDecryptedResult(decrypted, metadata);
 
     } catch (err) {
       console.error(err);
@@ -187,52 +253,22 @@ document.addEventListener('DOMContentLoaded', () => {
     hideError();
     resultCard.style.display = 'none';
     startPipeline();
-    setStepActive(step1, 'Reading file...');
+    setStepActive(step1, 'Reading local file...');
     step1.querySelector('.log-desc').textContent = `Reading local file: ${file.name}...`;
 
     try {
-      const formData = new FormData();
-      formData.append('meshyFile', file);
-
+      const arrayBuffer = await file.arrayBuffer();
       setStepDone(step1);
-      setStepActive(step3, 'Decrypting file...');
-      step3.querySelector('.log-desc').textContent = 'Executing WebAssembly decrypter engine...';
 
-      const resp = await fetch('/api/upload-decrypt', {
-        method: 'POST',
-        body: formData
-      });
-
-      if (!resp.ok) {
-        const errData = await safeParseJson(resp);
-        throw new Error(errData?.error || `Failed to decrypt uploaded file (HTTP ${resp.status}).`);
-      }
-
+      setStepActive(step3, 'Decrypting in browser...');
+      step3.querySelector('.log-desc').textContent = 'Executing WebAssembly decrypter locally in browser...';
+      const { decryptMeshyInBrowser } = await import('/browser-decrypter.js');
+      const decrypted = await decryptMeshyInBrowser(arrayBuffer);
       setStepDone(step3);
+
       setStepActive(step4, 'Reconstructing model...');
-
-      const blob = await resp.blob();
-      if (currentBlobUrl) {
-        URL.revokeObjectURL(currentBlobUrl);
-      }
-      currentBlobUrl = URL.createObjectURL(blob);
-
-      setStepDone(step4);
-      pipelinePhase.textContent = 'Complete';
-
       const baseName = file.name.replace(/\.meshy$/i, '');
-      const glbName = `${baseName}.glb`;
-
-      displayResult({
-        title: baseName,
-        taskId: null,
-        previewUrl: null,
-        sizeFormatted: (blob.size / (1024 * 1024)).toFixed(2) + ' MB',
-        decryptionTimeSec: '< 0.2',
-        downloadUrl: currentBlobUrl,
-        downloadFilename: glbName,
-        streamUrl: currentBlobUrl
-      });
+      showDecryptedResult(decrypted, { title: baseName });
 
     } catch (err) {
       console.error(err);

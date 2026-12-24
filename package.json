@@ -12,6 +12,9 @@
     "dev": "node --watch server.mjs",
     "cli": "node extract_meshy.mjs"
   },
+  "engines": {
+    "node": "22.x"
+  },
   "keywords": [
     "meshy",
     "meshy-ai",

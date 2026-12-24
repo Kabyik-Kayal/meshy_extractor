@@ -21,3 +21,6 @@ Thumbs.db
 # Editor configs
 .vscode/
 .idea/
+
+# Vercel local project link metadata
+.vercel/

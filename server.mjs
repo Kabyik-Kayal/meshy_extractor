@@ -5,9 +5,11 @@ import path from 'path';
 import os from 'os';
 import fs from 'fs';
 import crypto from 'crypto';
+import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 import { decryptInWorker } from './lib/decrypter.mjs';
 import { extractMeshyMetadata } from './lib/extractor.mjs';
+import { fetchMeshyCdnResponse } from './lib/meshy-proxy.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -201,6 +203,31 @@ app.post('/api/process', async (req, res) => {
         res.status(500).json({
             error: err.message || 'Failed to download and decrypt 3D model.'
         });
+    }
+});
+
+/**
+ * Streaming encrypted .meshy proxy endpoint for browser-side WASM decryption
+ */
+app.get('/api/proxy-meshy', async (req, res) => {
+    try {
+        const { modelUrl } = req.query;
+        const { upstream, contentLength } = await fetchMeshyCdnResponse(modelUrl);
+
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        if (contentLength) {
+            res.setHeader('Content-Length', contentLength);
+        }
+
+        Readable.fromWeb(upstream.body).pipe(res);
+    } catch (err) {
+        const status = err.statusCode || 500;
+        if (!res.headersSent) {
+            res.status(status).json({
+                error: err.message || 'Failed to proxy encrypted model payload.'
+            });
+        }
     }
 });
 
