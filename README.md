@@ -33,7 +33,7 @@ I emailed Meshy's security address on November 18, 2026 and followed up on Decem
 
 Two practical bugs came up while hosting the web viewer:
 
-- **V8 holds onto grown WASM memory in Node:** Decrypting one `73.9 MB` `.glb` inside the main Express process on a `512 MB` container pinned Node RSS at `456 MB` even after clearing JS references. The local server (`local-server.mjs`) runs each decode in a short-lived `worker_threads` worker that writes to `os.tmpdir()` and exits immediately so the isolate heap is released.
+- **V8 holds onto grown WASM memory in Node:** Decrypting one `73.9 MB` `.glb` inside the main Express process on a `512 MB` container pinned Node RSS at `456 MB` even after clearing JS references. The local server (`server/local-server.mjs`) runs each decode in a short-lived `worker_threads` worker that writes to `os.tmpdir()` and exits immediately so the isolate heap is released.
 - **Bandwidth drain on server-side decryption:** Sending unpacked `.glb` files twice per visitor (preview + download) exhausted Render's `5 GB` free monthly cap. The Vercel deployment moves decryption into the browser: `/api/proxy-meshy` streams only the smaller compressed `.meshy` file once behind a 5-minute HMAC token (`PROXY_SIGNING_SECRET`), same-origin checks (`Origin` / `Sec-Fetch-Site`), Vercel WAF rate limiting (`30 req / 300s` per IP across `/api/`), and managed Bot Protection (`Challenge`). One `blob:` URL backs both `<model-viewer>` and the download button.
 
 ---
@@ -83,34 +83,36 @@ Open `http://localhost:3000` in your browser.
 Extract a model directly using a share link:
 
 ```bash
-node extract_meshy.mjs "https://www.meshy.ai/3d-models/Bullet-Rain-01a1e9b4-e914-77de-9458-b6625dea4cd6?utm_medium=referral-program&utm_source=meshy&utm_content=BBDLCQ&share_type=3d-models"
-```
-
-Save with a custom output filename:
-
-```bash
-node extract_meshy.mjs "https://www.meshy.ai/s/39mTE9" -o output_model.glb
+node bin/cli.mjs "https://www.meshy.ai/s/vV2Ez7" -o output_model.glb
 ```
 
 Decrypt a previously downloaded `.meshy` file:
 
 ```bash
-node extract_meshy.mjs path/to/model.meshy -o decrypted.glb
+node bin/cli.mjs path/to/model.meshy -o decrypted.glb
+```
+
+### Tests
+
+Run the zero-dependency `node:test` unit suite:
+
+```bash
+npm test
 ```
 
 ---
 
 ## API Reference
 
-The Vercel serverless functions (`api/`) and local Express server (`local-server.mjs`) expose the following endpoints:
+The Vercel serverless functions (`api/`) and local Express server (`server/local-server.mjs`) expose the following endpoints:
 
 | Endpoint | Method | Parameters | Description |
 |---|---|---|---|
-| `/api/extract` | `POST` | `{ "url": string }` | Resolves a share link and returns title, task ID, thumbnail, and signed `.meshy` CDN URL. |
-| `/api/proxy-meshy` | `GET` | `?modelUrl=...` | Streams the compressed `.meshy` payload from `api.meshy.ai` to the browser for client-side WASM decryption. |
+| `/api/extract` | `POST` | `{ "url": string }` | Resolves a share link and returns title, task ID, thumbnail, signed `.meshy` CDN URL, and a short-lived `proxyUrl` / `proxyToken`. |
+| `/api/proxy-meshy` | `GET` | `?modelUrl=...&token=...` | Validates same-origin + HMAC token + Meshy CDN target, then streams the compressed `.meshy` payload to the browser. |
 | `/api/health` | `GET` | None | Returns service status and timestamp. |
 
-When running the local Express server (`npm start`), the legacy server-side decryption routes (`/api/process`, `/api/download`, `/api/model-stream`, `/api/upload-decrypt`) also remain available.
+When running the local Express server (`npm start`), the legacy server-side decryption routes (`/api/process`, `/api/download`, `/api/model-stream`) also remain available (SSRF-guarded and same-origin checked).
 
 ---
 
@@ -187,29 +189,36 @@ meshy_extractor/
 ├── api/
 │   ├── extract.js             # Vercel serverless metadata extraction endpoint
 │   ├── health.js              # Vercel health check endpoint
-│   └── proxy-meshy.js         # Streaming proxy for compressed .meshy payloads
+│   └── proxy-meshy.js         # Token-gated streaming proxy for .meshy payloads
+├── bin/
+│   └── cli.mjs                # Command-line interface
 ├── docs/
 │   └── assets/                # Cover, live demo screenshot, and architecture diagram
 ├── lib/
-│   ├── decrypter.mjs          # Node.js/CLI WASM runtime glue and crypto authorization
+│   ├── decrypter.mjs          # Node.js/CLI WASM runtime loader and worker queue
+│   ├── decrypt-worker.mjs     # Isolated worker_threads decryption entrypoint
 │   ├── extractor.mjs          # URL resolver, metadata parser, and CDN fetcher
-│   └── meshy-proxy.mjs        # Shared CDN URL validator and upstream fetcher
+│   ├── meshy-proxy.mjs        # Shared CDN URL validator and upstream fetcher
+│   └── proxy-token.mjs        # Short-lived HMAC token and same-origin guards
 ├── public/
+│   ├── shared/
+│   │   └── signature.js       # Shared signature & filename helpers (Node + browser)
 │   ├── vendor/
-│   │   ├── mesh_loader.js     # Emscripten runtime module for browser
-│   │   └── mesh_loader.wasm   # WebAssembly decryption binary
-│   ├── index.html             # Web application markup
-│   ├── style.css              # Stylesheet
+│   │   ├── mesh_loader.js     # Canonical Emscripten runtime module
+│   │   └── mesh_loader.wasm   # Canonical WebAssembly decryption binary
 │   ├── app.js                 # Client-side controller and 3D viewer binding
 │   ├── browser-decrypter.js   # Browser WASM decryption wrapper
-│   └── favicon.svg            # Application icon
-├── extract_meshy.mjs          # Command-line interface
-├── mesh_loader.js             # Root Emscripten runtime module (Node CLI/server)
-├── mesh_loader.wasm           # Root WebAssembly binary (Node CLI/server)
-├── local-server.mjs           # Local Express application and API routes
-├── package.json               # Package configuration and dependencies
-├── vercel.json                # Vercel serverless configuration
+│   ├── favicon.svg            # Application icon
+│   ├── index.html             # Web application markup
+│   └── style.css              # Stylesheet
+├── server/
+│   └── local-server.mjs       # Local/self-hosted Express server
+├── test/
+│   └── core.test.mjs          # Zero-dependency node:test unit suite
+├── fix.md                     # Notes on why client-side fixes fall short
+├── package.json               # Package configuration and scripts
 ├── render.yaml                # Render deployment specification
+├── vercel.json                # Vercel serverless configuration
 └── README.md                  # Project documentation
 ```
 
