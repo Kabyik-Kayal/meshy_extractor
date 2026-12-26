@@ -1,48 +1,40 @@
 # Meshy 3D Model Extractor
 
-![Client-side WebAssembly DRM breakdown cover](docs/assets/cover.jpg)
+![Wireframe to textured 3D mesh illustration](docs/assets/cover.jpg)
 
 [![Live Demo](https://img.shields.io/badge/Demo-meshy--extractor.vercel.app-blue?style=flat)](https://meshy-extractor.vercel.app/)
-[![Advisory](https://img.shields.io/badge/Fix_Guide-fix.md-orange?style=flat)](fix.md)
+[![Notes](https://img.shields.io/badge/Notes-fix.md-orange?style=flat)](fix.md)
 [![Writeup](https://img.shields.io/badge/Writeup-Medium-black?style=flat)](https://medium.com/@KabyikKayal/i-reverse-engineered-a-1-5b-ai-startups-3d-asset-loader-here-s-how-it-works-and-why-it-breaks-4361d804a6a6)
 [![Node.js](https://img.shields.io/badge/Node.js-22.x-green.svg?style=flat)](https://nodejs.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat)](https://opensource.org/licenses/MIT)
 [![Sponsor](https://img.shields.io/badge/Sponsor-GitHub_Sponsors-ea4aaa.svg?style=flat)](https://github.com/sponsors/Kabyik-Kayal)
 
-Security research PoC, CLI, and browser-based WebAssembly viewer demonstrating how paywalled glTF 2.0 (`.glb`) 3D assets can be reconstructed from public Meshy AI share links because the full production mesh and decryption key are both delivered to the browser.
+An end-to-end extractor, CLI, and web viewer for `.meshy` 3D model containers served on public Meshy AI share links, plus notes on how the loader works and the runtime issues I hit while hosting it.
 
-**Quick links:** [Live Demo](https://meshy-extractor.vercel.app) · [Remediation Advisory (`fix.md`)](fix.md) · [Full Writeup (Medium)](https://medium.com/@KabyikKayal/i-reverse-engineered-a-1-5b-ai-startups-3d-asset-loader-here-s-how-it-works-and-why-it-breaks-4361d804a6a6)
-
----
-
-## Research Summary
-
-While raw `.glb` downloads are paywalled on public share pages, the web viewer streams the full-resolution production asset inside an encrypted `.meshy` container and unpacks it locally via WebAssembly (`mesh_loader.wasm`).
-
-Three core issues make client-side recovery straightforward:
-
-1. **Next.js RSC edge bypass:** Public share URLs requested from cloud IPs with `Accept: text/html` hit Cloudflare Turnstile. Sending App Router prefetch headers (`RSC: 1`, `Accept: text/x-component`) returns the serialized payload containing the signed `api.meshy.ai` `.meshy` CDN URL directly. Stripping referral `utm_*` tracking parameters improves resolution reliability.
-2. **Hardcoded client-side authorization:** `mesh_loader.wasm` requires `instance.authorize(hostname, timestamp, signature)`. That signature is computed locally in JavaScript using a static string (`"Meshy_Crypto_Key"`) with 64-bit FNV-1a hashing and a Murmur3 avalanche finalizer, so valid tokens can be generated offline.
-3. **Full geometry unpacked in linear memory:** `processMeshyFile()` writes the complete glTF 2.0 binary and embedded PBR textures contiguously into WebAssembly linear memory rather than rendering a decimated web preview (e.g., a `9.06 MB` `.meshy` sample unpacks into a `21.82 MB` `.glb` in `0.76s` inside browser WASM).
-
-![Client-side WASM obfuscation vs. dual-asset architecture](docs/assets/architecture.png)
-
-### Disclosure Timeline
-
-- **November 18, 2026:** Reported the findings and architectural remediation guide ([`fix.md`](fix.md)) to Meshy AI's security contact.
-- **December 7, 2026:** Sent a follow-up after verifying the pipeline remained unchanged; received no reply.
-- **December 26, 2026:** Public release updated at 38 days without a response.
+**Links:** [Live Demo](https://meshy-extractor.vercel.app) · [Design Notes (`fix.md`)](fix.md) · [Writeup (Medium)](https://medium.com/@KabyikKayal/i-reverse-engineered-a-1-5b-ai-startups-3d-asset-loader-here-s-how-it-works-and-why-it-breaks-4361d804a6a6)
 
 ---
 
-## Demo & Production Engineering Notes
+## How It Works (Short Version)
+
+If a browser can interactively render a full-resolution 3D model, the client already has the geometry. Meshy wraps the file in `.meshy` and decodes it in WebAssembly (`mesh_loader.wasm`) as obfuscation, not real access control:
+
+1. **Next.js RSC header quirk:** Public share links requested from cloud IPs with `Accept: text/html` hit Cloudflare Turnstile. Sending App Router prefetch headers (`RSC: 1`, `Accept: text/x-component`) returns the serialized payload containing the signed `api.meshy.ai` `.meshy` CDN URL directly. Stripping referral `utm_*` params also makes resolution much more consistent.
+2. **Client-side WASM gate:** `mesh_loader.wasm` expects `instance.authorize(hostname, timestamp, signature)`, computed in client JS from a static string (`"Meshy_Crypto_Key"`) via 64-bit FNV-1a and Murmur3 mixing. That is client-side obfuscation rather than a leaked backend credential, so anyone with the bundle can compute valid signatures locally.
+3. **Full mesh in linear memory:** `processMeshyFile()` unpacks the full glTF 2.0 binary and embedded PBR textures into WASM memory instead of a lower-poly preview (for example, a `9.06 MB` `.meshy` file expands to a `21.82 MB` `.glb` in `0.76s` in browser WASM).
+
+I emailed Meshy's security address on November 18, 2026 and followed up on December 7 without a reply. [`fix.md`](fix.md) covers why client-side fixes don't actually prevent extraction and what the real tradeoff is (decimated previews or pre-rendered video vs. interactive full-res viewers).
+
+---
+
+## Demo & Hosting Notes
 
 ![Live browser WebAssembly decryption of the ISRO Astronaut model](docs/assets/demo.png)
 
-Building the hosted viewer surfaced two practical runtime lessons:
+Two practical bugs came up while hosting the web viewer:
 
-- **V8 WebAssembly memory retention (Node.js):** Decrypting a single `73.9 MB` `.glb` inside the main Express thread on a `512 MB` container pinned Node RSS at `456 MB` because V8 does not eagerly return grown `WebAssembly.Memory` pages to the OS. The local server (`local-server.mjs`) isolates each decryption in a disposable `worker_threads` worker that writes to `os.tmpdir()` and terminates immediately to reclaim the entire isolate heap.
-- **Origin bandwidth & abuse hardening (Vercel):** Streaming unpacked `.glb` files twice per visitor (preview + download) exhausted Render's `5 GB` free monthly cap. The Vercel deployment flips decryption into the user's browser: `/api/proxy-meshy` streams only the smaller compressed `.meshy` payload once behind a 5-minute HMAC-SHA256 token (`PROXY_SIGNING_SECRET`), same-origin checks (`Origin` / `Sec-Fetch-Site`), Vercel WAF rate limiting (`30 req / 300s` per IP across `/api/`), and managed Bot Protection (`Challenge`). One local `blob:` URL feeds both `<model-viewer>` and the `.glb` download.
+- **V8 holds onto grown WASM memory in Node:** Decrypting one `73.9 MB` `.glb` inside the main Express process on a `512 MB` container pinned Node RSS at `456 MB` even after clearing JS references. The local server (`local-server.mjs`) runs each decode in a short-lived `worker_threads` worker that writes to `os.tmpdir()` and exits immediately so the isolate heap is released.
+- **Bandwidth drain on server-side decryption:** Sending unpacked `.glb` files twice per visitor (preview + download) exhausted Render's `5 GB` free monthly cap. The Vercel deployment moves decryption into the browser: `/api/proxy-meshy` streams only the smaller compressed `.meshy` file once behind a 5-minute HMAC token (`PROXY_SIGNING_SECRET`), same-origin checks (`Origin` / `Sec-Fetch-Site`), Vercel WAF rate limiting (`30 req / 300s` per IP across `/api/`), and managed Bot Protection (`Challenge`). One `blob:` URL backs both `<model-viewer>` and the download button.
 
 ---
 
