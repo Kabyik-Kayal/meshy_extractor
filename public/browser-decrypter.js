@@ -1,37 +1,6 @@
-const HOSTNAME = 'www.meshy.ai';
+import { MESHY_HOSTNAME, computeSignature } from '/shared/signature.js';
 
-/**
- * Generates the signature required by the Meshy WebAssembly loader.
- *
- * @param {string} hostname
- * @param {number} timestamp
- * @returns {string}
- */
-export function computeSignature(hostname, timestamp) {
-  let r = BigInt('14695981039346656037');
-  const n = BigInt('1099511628211');
-  const a = BigInt('0xFFFFFFFFFFFFFFFF');
-  const key = 'Meshy_Crypto_Key';
-  const msg = `${hostname}:${timestamp}`;
-
-  for (let i = 0; i < key.length; i++) {
-    r ^= BigInt(key.charCodeAt(i));
-    r = (r * n) & a;
-  }
-
-  for (let i = 0; i < msg.length; i++) {
-    r ^= BigInt(msg.charCodeAt(i));
-    r = (r * n) & a;
-  }
-
-  r ^= r >> BigInt(33);
-  r = (r * BigInt('0xff51afd7ed558ccd')) & a;
-  r ^= r >> BigInt(33);
-  r = (r * BigInt('0xc4ceb9fe1a85ec53')) & a;
-  r ^= r >> BigInt(33);
-
-  return r.toString(16).padStart(16, '0');
-}
+export { computeSignature };
 
 /**
  * Decrypts a `.meshy` binary buffer directly inside the browser using WebAssembly.
@@ -50,9 +19,9 @@ export async function decryptMeshyInBrowser(encryptedBuffer) {
   });
 
   const timestamp = Date.now();
-  const signature = computeSignature(HOSTNAME, timestamp);
+  const signature = computeSignature(MESHY_HOSTNAME, timestamp);
 
-  if (!instance.authorize(HOSTNAME, timestamp, signature)) {
+  if (!instance.authorize(MESHY_HOSTNAME, timestamp, signature)) {
     throw new Error('Failed to authorize WebAssembly decrypter module.');
   }
 

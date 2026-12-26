@@ -1,3 +1,5 @@
+import { sanitizeGlbFilename } from '/shared/signature.js';
+
 document.addEventListener('DOMContentLoaded', () => {
   // DOM Elements
   const tabLinkBtn = document.getElementById('tabLinkBtn');
@@ -93,15 +95,6 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  function toSafeGlbFilename(rawTitle) {
-    const cleaned = (rawTitle || 'meshy-model')
-      .replace(/\.meshy$/i, '')
-      .replace(/\.glb$/i, '')
-      .replace(/[^a-zA-Z0-9_\-]+/g, '_')
-      .replace(/^_+|_+$/g, '') || 'meshy-model';
-    return `${cleaned}.glb`;
-  }
-
   function setActiveBlobUrl(blob) {
     if (currentBlobUrl) {
       URL.revokeObjectURL(currentBlobUrl);
@@ -163,7 +156,7 @@ document.addEventListener('DOMContentLoaded', () => {
       sizeFormatted: (byteLength / (1024 * 1024)).toFixed(2) + ' MB',
       decryptionTimeSec: durationSec.toFixed(2),
       downloadUrl: blobUrl,
-      downloadFilename: toSafeGlbFilename(meta.title),
+      downloadFilename: sanitizeGlbFilename(meta.title),
       streamUrl: blobUrl
     });
   }
