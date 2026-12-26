@@ -1,16 +1,17 @@
 {
   "name": "meshy-extractor",
   "version": "1.0.0",
-  "description": "Web application and CLI to extract and decrypt raw 3D models (.glb) from Meshy AI shareable links",
+  "description": "Web application and CLI to extract and decrypt .meshy 3D model containers into glTF 2.0 (.glb)",
   "type": "module",
-  "main": "local-server.mjs",
+  "main": "server/local-server.mjs",
   "bin": {
-    "meshy-extractor": "./extract_meshy.mjs"
+    "meshy-extractor": "./bin/cli.mjs"
   },
   "scripts": {
-    "start": "node local-server.mjs",
-    "dev": "node --watch local-server.mjs",
-    "cli": "node extract_meshy.mjs"
+    "start": "node server/local-server.mjs",
+    "dev": "node --watch server/local-server.mjs",
+    "cli": "node bin/cli.mjs",
+    "test": "node --test"
   },
   "engines": {
     "node": "22.x"
@@ -30,8 +31,6 @@
   "author": "Kabyik Kayal",
   "license": "MIT",
   "dependencies": {
-    "cors": "^2.8.5",
-    "express": "^4.21.2",
-    "multer": "^1.4.5-lts.1"
+    "express": "^4.21.2"
   }
 }

@@ -4,7 +4,7 @@
   "functions": {
     "api/*.js": {
       "maxDuration": 60,
-      "excludeFiles": "{public/**,videos/**,promo-video/**,docs/**,mesh_loader.wasm,mesh_loader.js,local-server.mjs}"
+      "excludeFiles": "{public/**,videos/**,promo-video/**,docs/**,server/**,bin/**,test/**}"
     }
   }
 }

@@ -1,6 +1,9 @@
 videos/
 promo-video/
 docs/
+server/
+bin/
+test/
 *.mp4
 *.mkv
 *.glb

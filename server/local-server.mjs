@@ -1,19 +1,19 @@
 import express from 'express';
-import cors from 'cors';
-import multer from 'multer';
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
 import crypto from 'crypto';
 import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
-import { decryptInWorker } from './lib/decrypter.mjs';
-import { extractMeshyMetadata } from './lib/extractor.mjs';
-import { fetchMeshyCdnResponse } from './lib/meshy-proxy.mjs';
-import { assertSameOriginRequest, attachProxyAuthMetadata } from './lib/proxy-token.mjs';
+import { decryptInWorker } from '../lib/decrypter.mjs';
+import { extractMeshyMetadata } from '../lib/extractor.mjs';
+import { fetchMeshyCdnResponse, validateMeshyCdnUrl } from '../lib/meshy-proxy.mjs';
+import { assertSameOriginRequest, attachProxyAuthMetadata } from '../lib/proxy-token.mjs';
+import { sanitizeGlbFilename } from '../public/shared/signature.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -36,18 +36,9 @@ function initCacheDir() {
 }
 initCacheDir();
 
-// Middleware
-app.use(cors());
 app.use(express.json());
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(PUBLIC_DIR));
 
-// Multer memory storage for .meshy file uploads (up to 200MB)
-const upload = multer({
-    storage: multer.memoryStorage(),
-    limits: { fileSize: 200 * 1024 * 1024 }
-});
-
-// Lightweight metadata index pointing to cached .glb files on disk
 const modelCache = new Map();
 const inFlightJobs = new Map();
 
@@ -94,10 +85,19 @@ function getCache(key) {
     return cached;
 }
 
-/**
- * Resolves a model URL from query/body parameters and ensures a decrypted .glb
- * file is cached on disk, deduplicating concurrent requests for the same URL.
- */
+async function resolveValidatedModelUrl(modelUrl, shareUrl) {
+    if (modelUrl) {
+        return { modelUrl: validateMeshyCdnUrl(modelUrl), title: null };
+    }
+    if (shareUrl && typeof shareUrl === 'string') {
+        const meta = await extractMeshyMetadata(shareUrl);
+        return { modelUrl: validateMeshyCdnUrl(meta.modelUrl), title: meta.title || null };
+    }
+    const err = new Error('Missing model URL or share link.');
+    err.statusCode = 400;
+    throw err;
+}
+
 async function ensureDecryptedCacheFile(targetModelUrl, title) {
     const cached = getCache(targetModelUrl);
     if (cached) {
@@ -141,9 +141,6 @@ async function ensureDecryptedCacheFile(targetModelUrl, title) {
     }
 }
 
-/**
- * Health check endpoint
- */
 app.get('/api/health', (req, res) => {
     res.json({
         status: 'ok',
@@ -152,14 +149,10 @@ app.get('/api/health', (req, res) => {
     });
 });
 
-/**
- * Metadata extraction endpoint:
- * Inspects a Meshy share link or code and extracts title, taskId, preview thumbnail, and signed payload URL.
- */
 app.post('/api/extract', async (req, res) => {
     try {
         assertSameOriginRequest(req.headers, req.headers.host);
-        const { url } = req.body;
+        const { url } = req.body || {};
         if (!url || typeof url !== 'string') {
             return res.status(400).json({ error: 'Please provide a valid Meshy shareable link or code.' });
         }
@@ -178,40 +171,6 @@ app.post('/api/extract', async (req, res) => {
     }
 });
 
-/**
- * Process / Decrypt endpoint:
- * Fetches the encrypted payload, decrypts it to GLB in an isolated worker, caches on disk, and returns stats.
- */
-app.post('/api/process', async (req, res) => {
-    try {
-        const { url, modelUrl, title } = req.body;
-        const targetModelUrl = modelUrl || (url ? (await extractMeshyMetadata(url)).modelUrl : null);
-
-        if (!targetModelUrl) {
-            return res.status(400).json({ error: 'Model URL could not be resolved.' });
-        }
-
-        const result = await ensureDecryptedCacheFile(targetModelUrl, title);
-
-        res.json({
-            success: true,
-            sizeBytes: result.sizeBytes,
-            sizeFormatted: (result.sizeBytes / (1024 * 1024)).toFixed(2) + ' MB',
-            decryptionTimeSec: result.decryptionTimeSec,
-            downloadUrl: `/api/download?modelUrl=${encodeURIComponent(targetModelUrl)}&name=${encodeURIComponent(title || 'model')}`,
-            streamUrl: `/api/model-stream?modelUrl=${encodeURIComponent(targetModelUrl)}`
-        });
-    } catch (err) {
-        console.error('Error in /api/process:', err.message);
-        res.status(500).json({
-            error: err.message || 'Failed to download and decrypt 3D model.'
-        });
-    }
-});
-
-/**
- * Streaming encrypted .meshy proxy endpoint for browser-side WASM decryption
- */
 app.get('/api/proxy-meshy', async (req, res) => {
     try {
         const { modelUrl, token } = req.query;
@@ -238,24 +197,38 @@ app.get('/api/proxy-meshy', async (req, res) => {
     }
 });
 
-/**
- * Stream GLB model binary for live 3D viewer or direct fetch
- */
+// Legacy server-side decryption routes (kept for local/self-hosted API compatibility, SSRF-guarded)
+app.post('/api/process', async (req, res) => {
+    try {
+        assertSameOriginRequest(req.headers, req.headers.host);
+        const { url, modelUrl, title } = req.body || {};
+        const resolved = await resolveValidatedModelUrl(modelUrl, url);
+        const finalTitle = title || resolved.title || 'model';
+        const result = await ensureDecryptedCacheFile(resolved.modelUrl, finalTitle);
+
+        res.json({
+            success: true,
+            sizeBytes: result.sizeBytes,
+            sizeFormatted: (result.sizeBytes / (1024 * 1024)).toFixed(2) + ' MB',
+            decryptionTimeSec: result.decryptionTimeSec,
+            downloadUrl: `/api/download?modelUrl=${encodeURIComponent(resolved.modelUrl)}&name=${encodeURIComponent(finalTitle)}`,
+            streamUrl: `/api/model-stream?modelUrl=${encodeURIComponent(resolved.modelUrl)}`
+        });
+    } catch (err) {
+        const status = err.statusCode || 500;
+        console.error('Error in /api/process:', err.message);
+        res.status(status).json({
+            error: err.message || 'Failed to download and decrypt 3D model.'
+        });
+    }
+});
+
 app.get('/api/model-stream', async (req, res) => {
     try {
+        assertSameOriginRequest(req.headers, req.headers.host);
         const { modelUrl, url } = req.query;
-        let targetModelUrl = modelUrl;
-
-        if (!targetModelUrl && url) {
-            const meta = await extractMeshyMetadata(url);
-            targetModelUrl = meta.modelUrl;
-        }
-
-        if (!targetModelUrl) {
-            return res.status(400).send('Missing model URL.');
-        }
-
-        const result = await ensureDecryptedCacheFile(targetModelUrl, 'model');
+        const resolved = await resolveValidatedModelUrl(modelUrl, url);
+        const result = await ensureDecryptedCacheFile(resolved.modelUrl, 'model');
 
         res.setHeader('Content-Type', 'model/gltf-binary');
         res.setHeader('Cache-Control', 'public, max-age=3600');
@@ -265,38 +238,19 @@ app.get('/api/model-stream', async (req, res) => {
             }
         });
     } catch (err) {
+        const status = err.statusCode || 500;
         console.error('Error in /api/model-stream:', err.message);
-        res.status(500).send('Error streaming 3D model: ' + err.message);
+        res.status(status).send('Error streaming 3D model: ' + err.message);
     }
 });
 
-/**
- * Direct file download attachment endpoint:
- * Downloads the decrypted GLB with Content-Disposition header.
- */
 app.get('/api/download', async (req, res) => {
     try {
+        assertSameOriginRequest(req.headers, req.headers.host);
         const { modelUrl, url, name } = req.query;
-        let targetModelUrl = modelUrl;
-
-        let sanitizedName = (name || 'model').replace(/[^a-zA-Z0-9_\-]/g, '_').replace(/_+/g, '_');
-        if (!sanitizedName.toLowerCase().endsWith('.glb')) {
-            sanitizedName += '.glb';
-        }
-
-        if (!targetModelUrl && url) {
-            const meta = await extractMeshyMetadata(url);
-            targetModelUrl = meta.modelUrl;
-            if (!name && meta.title) {
-                sanitizedName = meta.title.replace(/[^a-zA-Z0-9_\-]/g, '_').replace(/_+/g, '_') + '.glb';
-            }
-        }
-
-        if (!targetModelUrl) {
-            return res.status(400).send('Missing model URL or link.');
-        }
-
-        const result = await ensureDecryptedCacheFile(targetModelUrl, sanitizedName);
+        const resolved = await resolveValidatedModelUrl(modelUrl, url);
+        const sanitizedName = sanitizeGlbFilename(name || resolved.title || 'model');
+        const result = await ensureDecryptedCacheFile(resolved.modelUrl, sanitizedName);
 
         res.setHeader('Content-Type', 'model/gltf-binary');
         res.download(result.filePath, sanitizedName, (err) => {
@@ -305,67 +259,28 @@ app.get('/api/download', async (req, res) => {
             }
         });
     } catch (err) {
+        const status = err.statusCode || 500;
         console.error('Error in /api/download:', err.message);
-        res.status(500).send('Failed to prepare model download: ' + err.message);
+        res.status(status).send('Failed to prepare model download: ' + err.message);
     }
 });
 
-/**
- * Upload and decrypt an existing local .meshy file
- */
-app.post('/api/upload-decrypt', upload.single('meshyFile'), async (req, res) => {
-    let tempOutputPath = null;
-    try {
-        if (!req.file || !req.file.buffer) {
-            return res.status(400).json({ error: 'Please upload a valid .meshy encrypted file.' });
-        }
-
-        const originalName = req.file.originalname || 'uploaded_model.meshy';
-        const baseName = path.parse(originalName).name.replace(/[^a-zA-Z0-9_\-]/g, '_');
-        const outputFilename = `${baseName || 'decrypted_model'}.glb`;
-
-        const uploadBuffer = req.file.buffer;
-        req.file.buffer = null;
-
-        tempOutputPath = path.join(CACHE_DIR, `upload-${crypto.randomUUID()}.glb`);
-        await decryptInWorker({
-            encryptedBuffer: uploadBuffer,
-            outputPath: tempOutputPath
-        });
-
-        res.setHeader('Content-Type', 'model/gltf-binary');
-        res.download(tempOutputPath, outputFilename, (err) => {
-            safeUnlink(tempOutputPath);
-            if (err && !res.headersSent) {
-                res.status(500).json({ error: 'Failed to stream decrypted file.' });
-            }
-        });
-    } catch (err) {
-        safeUnlink(tempOutputPath);
-        console.error('Error in /api/upload-decrypt:', err.message);
-        res.status(500).json({ error: err.message || 'Failed to decrypt uploaded file.' });
-    }
-});
-
-// Fallback to index.html for SPA routes
 app.get('*', (req, res) => {
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+    res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
 });
 
-// Ensure API errors always return JSON
 app.use((err, req, res, next) => {
     console.error('Unhandled server error:', err);
     if (res.headersSent) {
         return next(err);
     }
-    const status = err.status || (err.code === 'LIMIT_FILE_SIZE' ? 413 : 500);
+    const status = err.status || 500;
     res.status(status).json({ error: err.message || 'Unexpected server error.' });
 });
 
-// Start server
 app.listen(PORT, () => {
-    console.log(`====================================================`);
-    console.log(`  Meshy AI 3D Extractor Web Server`);
+    console.log('====================================================');
+    console.log('  Meshy AI 3D Extractor Web Server');
     console.log(`  Running at: http://localhost:${PORT}`);
-    console.log(`====================================================`);
+    console.log('====================================================');
 });
