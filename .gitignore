@@ -1,0 +1,12 @@
+﻿node_modules/
+*.glb
+*.meshy
+*.log
+.env*
+.vercel/
+videos/
+promo-video/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
